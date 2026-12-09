@@ -1,0 +1,9 @@
+#!/bin/bash
+# 卸载后：只清 socket，保留 $TRIM_PKGVAR 里的用户配置
+set -u
+
+BASE="$(cd "$(dirname "$0")/.." && pwd)"
+APPDEST="${TRIM_APPDEST:-$BASE/target}"
+
+rm -f "$APPDEST/app.sock" 2>/dev/null
+exit 0

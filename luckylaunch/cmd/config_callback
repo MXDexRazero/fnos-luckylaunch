@@ -1,0 +1,111 @@
+#!/bin/bash
+# 修改「应用设置」后：合并新值 → 重写配置 → 以应用用户重启
+set -u
+
+BASE="$(cd "$(dirname "$0")/.." && pwd)"
+APPDEST="${TRIM_APPDEST:-$BASE/target}"
+VAR="${TRIM_PKGVAR:-$BASE/var}"
+ETC="${TRIM_PKGETC:-$BASE/etc}"
+
+CONF="$VAR/luckylaunch.conf"
+LOGF="$VAR/install.log"
+
+mkdir -p "$VAR" 2>/dev/null
+
+clean() {
+    local v="${1:-}"
+    v="${v//$'\r'/}"
+    v="${v//$'\n'/}"
+    v="${v//\"/}"
+    v="${v//\'/}"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    printf '%s' "$v"
+}
+
+OLDHOST=""; OLDPORT=""; OLDENTRY=""; OLDMODE=""
+if [ -f "$CONF" ]; then
+    OLDHOST="$(sed -n 's/^host=//p' "$CONF" | head -n1)"
+    OLDPORT="$(sed -n 's/^port=//p' "$CONF" | head -n1)"
+    OLDENTRY="$(sed -n 's/^entry=//p' "$CONF" | head -n1)"
+    OLDMODE="$(sed -n 's/^mode=//p' "$CONF" | head -n1)"
+fi
+
+# 飞牛设置页不会回显已保存的值，留空保存不能当成“清空”，否则随手一存就把配置毁了。
+# 规则：留空 = 沿用旧值；填 - = 清空。
+HOST="$(clean "${wizard_lucky_host:-$OLDHOST}")"
+PORT="$(clean "${wizard_lucky_port:-$OLDPORT}")"
+ENTRY="$(clean "${wizard_lucky_entry:-$OLDENTRY}")"
+
+MODE="window"
+
+[ -n "$PORT" ] || PORT="16601"
+case "$PORT" in
+    *[!0-9]*) PORT="${OLDPORT:-16601}" ;;
+esac
+if [ "${#PORT}" -gt 5 ]; then PORT="${OLDPORT:-16601}"; fi
+case "$PORT" in
+    *[!0-9]*) PORT="16601" ;;
+esac
+
+[ "$HOST" = "-" ] && HOST=""
+[ "$ENTRY" = "-" ] && ENTRY=""
+ENTRY="$(printf '%s' "$ENTRY" | sed -e 's#^/*##' -e 's#/*$##')"
+
+
+OWNER="$(stat -c '%U' "$APPDEST" 2>/dev/null)"
+
+cat > "$CONF" <<EOF
+# Lucky 快捷入口配置（应用中心「设置」写入；可直接编辑，无需重启）
+host=$HOST
+port=$PORT
+entry=$ENTRY
+mode=$MODE
+EOF
+
+# 桌面入口：固定窗口模式（iframe + gatewaySocket）
+write_ui_entry() {
+    # 固定窗口模式：带 gatewaySocket，飞牛在桌面窗口里用 iframe 嵌进来
+    local ui="$APPDEST/ui/config"
+    [ -d "$APPDEST/ui" ] || return 0
+
+    cat > "$ui" <<EOF
+{
+    ".url": {
+        "luckylaunch.Application": {
+            "title": "Lucky 快捷入口",
+            "desc": "在飞牛窗口里打开 Docker 版 Lucky",
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "protocol": "",
+            "gatewayPrefix": "/app/luckylaunch",
+            "gatewaySocket": "app.sock",
+            "url": "/app/luckylaunch/",
+            "allUsers": false
+        }
+    }
+}
+EOF
+    if [ -n "$OWNER" ] && [ "$OWNER" != "root" ]; then
+        chown "$OWNER" "$ui" 2>/dev/null
+    fi
+    chmod 644 "$ui" 2>/dev/null
+}
+
+write_ui_entry "$MODE"
+
+if [ -n "$OWNER" ] && [ "$OWNER" != "root" ]; then
+    chown "$OWNER" "$CONF" 2>/dev/null
+    chmod 600 "$CONF" 2>/dev/null
+else
+    chmod 644 "$CONF" 2>/dev/null
+fi
+
+echo "$(date '+%Y-%m-%d %H:%M:%S') config_callback: host=${HOST:-<empty>} port=$PORT entry=${ENTRY:-<empty>} mode=$MODE" >> "$LOGF" 2>/dev/null
+
+if [ -n "$OWNER" ] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$OWNER" -- env TRIM_APPDEST="$APPDEST" TRIM_PKGVAR="$VAR" TRIM_PKGETC="$ETC" \
+        "$BASE/cmd/main" start >/dev/null 2>&1
+fi
+
+exit 0

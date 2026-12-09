@@ -1,0 +1,10 @@
+#!/bin/bash
+# 卸载前：停服务、清 socket
+set -u
+
+BASE="$(cd "$(dirname "$0")/.." && pwd)"
+APPDEST="${TRIM_APPDEST:-$BASE/target}"
+
+"$BASE/cmd/main" stop >/dev/null 2>&1
+rm -f "$APPDEST/app.sock" 2>/dev/null
+exit 0

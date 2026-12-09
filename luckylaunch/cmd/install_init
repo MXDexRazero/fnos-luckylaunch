@@ -1,0 +1,17 @@
+#!/bin/bash
+# 安装前预检
+set -u
+
+LOG="${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+
+if [ "$(uname -m)" != "x86_64" ]; then
+    echo "本应用仅提供 x86_64 构建，当前架构为 $(uname -m)" > "$LOG"
+    exit 1
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "缺少 python3，无法运行 Lucky 快捷入口" > "$LOG"
+    exit 1
+fi
+
+exit 0

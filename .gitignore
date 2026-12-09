@@ -1,0 +1,14 @@
+# 本机环境，不进仓库
+.workbuddy/
+.fnos_env
+
+# 构建产物
+*.fpk
+_lucky-v3-amd64.tar
+
+# Python
+__pycache__/
+*.pyc
+
+# 本机运维笔记（含内网地址，不公开）
+Lucky-macvlan-部署记录.md

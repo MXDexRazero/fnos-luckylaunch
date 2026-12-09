@@ -1,0 +1,99 @@
+#!/bin/bash
+# 安装后：写入默认配置（幂等，已有配置则沿用旧值）
+set -u
+
+BASE="$(cd "$(dirname "$0")/.." && pwd)"
+APPDEST="${TRIM_APPDEST:-$BASE/target}"
+VAR="${TRIM_PKGVAR:-$BASE/var}"
+ETC="${TRIM_PKGETC:-$BASE/etc}"
+
+CONF="$VAR/luckylaunch.conf"
+LOGF="$VAR/install.log"
+
+mkdir -p "$VAR" 2>/dev/null
+
+clean() {
+    local v="${1:-}"
+    v="${v//$'\r'/}"
+    v="${v//$'\n'/}"
+    v="${v//\"/}"
+    v="${v//\'/}"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    printf '%s' "$v"
+}
+
+OLDHOST=""; OLDPORT=""; OLDENTRY=""; OLDMODE=""
+if [ -f "$CONF" ]; then
+    OLDHOST="$(sed -n 's/^host=//p' "$CONF" | head -n1)"
+    OLDPORT="$(sed -n 's/^port=//p' "$CONF" | head -n1)"
+    OLDENTRY="$(sed -n 's/^entry=//p' "$CONF" | head -n1)"
+    OLDMODE="$(sed -n 's/^mode=//p' "$CONF" | head -n1)"
+fi
+
+HOST="$(clean "${wizard_lucky_host:-$OLDHOST}")"
+PORT="$(clean "${wizard_lucky_port:-$OLDPORT}")"
+ENTRY="$(clean "${wizard_lucky_entry:-$OLDENTRY}")"
+
+MODE="window"
+
+[ -n "$PORT" ] || PORT="16601"
+case "$PORT" in
+    *[!0-9]*) PORT="16601" ;;
+esac
+if [ "${#PORT}" -gt 5 ]; then PORT="16601"; fi
+
+[ "$HOST" = "-" ] && HOST=""
+[ "$ENTRY" = "-" ] && ENTRY=""
+ENTRY="$(printf '%s' "$ENTRY" | sed -e 's#^/*##' -e 's#/*$##')"
+
+
+cat > "$CONF" <<EOF
+# Lucky 快捷入口配置（应用中心「设置」写入；可直接编辑，无需重启）
+host=$HOST
+port=$PORT
+entry=$ENTRY
+mode=$MODE
+EOF
+
+OWNER="$(stat -c '%U' "$APPDEST" 2>/dev/null)"
+if [ -n "$OWNER" ] && [ "$OWNER" != "root" ]; then
+    chown "$OWNER" "$CONF" 2>/dev/null
+    chmod 600 "$CONF" 2>/dev/null
+else
+    chmod 644 "$CONF" 2>/dev/null
+fi
+
+# 桌面入口按模式切换：window -> iframe，tab -> url（顶层标签页，可自动跳转）
+write_ui_entry() {
+    # 固定窗口模式：带 gatewaySocket，飞牛在桌面窗口里用 iframe 嵌进来
+    local ui="$APPDEST/ui/config"
+    [ -d "$APPDEST/ui" ] || return 0
+
+    cat > "$ui" <<EOF
+{
+    ".url": {
+        "luckylaunch.Application": {
+            "title": "Lucky 快捷入口",
+            "desc": "在飞牛窗口里打开 Docker 版 Lucky",
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "protocol": "",
+            "gatewayPrefix": "/app/luckylaunch",
+            "gatewaySocket": "app.sock",
+            "url": "/app/luckylaunch/",
+            "allUsers": false
+        }
+    }
+}
+EOF
+    if [ -n "$OWNER" ] && [ "$OWNER" != "root" ]; then
+        chown "$OWNER" "$ui" 2>/dev/null
+    fi
+    chmod 644 "$ui" 2>/dev/null
+}
+
+write_ui_entry "$MODE"
+
+echo "$(date '+%Y-%m-%d %H:%M:%S') install_callback: host=${HOST:-<empty>} port=$PORT entry=${ENTRY:-<empty>} mode=$MODE" >> "$LOGF" 2>/dev/null
+exit 0

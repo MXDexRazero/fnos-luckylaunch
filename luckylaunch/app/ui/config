@@ -1,0 +1,17 @@
+{
+    ".url": {
+        "luckylaunch.Application": {
+            "title": "Lucky 快捷入口",
+            "desc": "打开 Docker 版 Lucky 管理界面",
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "protocol": "",
+            "gatewayPrefix": "/app/luckylaunch",
+            "gatewaySocket": "app.sock",
+            "url": "/app/luckylaunch/",
+            "allUsers": false,
+            "width": 1100,
+            "height": 760
+        }
+    }
+}

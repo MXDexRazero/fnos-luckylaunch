@@ -1,0 +1,16 @@
+#!/bin/bash
+# 升级后：配置文件在 $TRIM_PKGVAR，原样保留；此处只管把服务拉起来
+set -u
+
+BASE="$(cd "$(dirname "$0")/.." && pwd)"
+APPDEST="${TRIM_APPDEST:-$BASE/target}"
+VAR="${TRIM_PKGVAR:-$BASE/var}"
+ETC="${TRIM_PKGETC:-$BASE/etc}"
+
+OWNER="$(stat -c '%U' "$APPDEST" 2>/dev/null)"
+if [ -n "$OWNER" ] && [ "$OWNER" != "root" ] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$OWNER" -- env TRIM_APPDEST="$APPDEST" TRIM_PKGVAR="$VAR" TRIM_PKGETC="$ETC" \
+        "$BASE/cmd/main" start >/dev/null 2>&1
+fi
+
+exit 0

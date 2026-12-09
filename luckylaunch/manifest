@@ -1,0 +1,15 @@
+appname                    = luckylaunch
+version                    = 1.1.1
+display_name               = Lucky 快捷入口
+desc                       = 一键打开 Docker 版 Lucky 管理界面，支持安全入口。地址、端口、安全入口与打开方式在「应用中心 → 应用设置」中配置，默认端口 16601；未填写地址时打开会提示先设置。
+platform                   = x86
+source                     = thirdparty
+maintainer                 = WorkBuddy
+os_min_version             = 1.2.0
+desktop_uidir              = ui
+desktop_applaunchname      = luckylaunch.Application
+service_port               = 18110
+checkport                  = true
+ctl_stop                   = true
+disable_authorization_path = true
+changelog                  = 1.1.1 右下角按钮改为蓝底显眼样式，旁边加 ✕ 可临时收起/再展开，避免遮挡 Lucky 页面内容

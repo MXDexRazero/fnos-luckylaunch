@@ -1,0 +1,129 @@
+#!/bin/bash
+# Lucky 快捷入口 —— 启停控制
+#   start / stop / restart / status
+set -u
+
+BASE="$(cd "$(dirname "$0")/.." && pwd)"
+APPDEST="${TRIM_APPDEST:-$BASE/target}"
+VAR="${TRIM_PKGVAR:-$BASE/var}"
+ETC="${TRIM_PKGETC:-$BASE/etc}"
+
+BIN="$APPDEST/bin/luckylaunch"
+PIDFILE="$VAR/luckylaunch.pid"
+LOG="$VAR/luckylaunch.log"
+SOCK="$APPDEST/app.sock"
+CONF="$VAR/luckylaunch.conf"
+LISTEN="127.0.0.1:18110"
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+mkdir -p "$VAR" 2>/dev/null
+
+log_msg() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$LOG" 2>/dev/null
+}
+
+is_running() {
+    [ -f "$PIDFILE" ] || return 1
+    local pid
+    pid="$(tr -d ' \r\n' < "$PIDFILE" 2>/dev/null)"
+    [ -n "$pid" ] || return 1
+    kill -0 "$pid" 2>/dev/null
+}
+
+start_process() {
+    if is_running; then
+        log_msg "already running"
+        return 0
+    fi
+
+    if [ ! -f "$BIN" ]; then
+        log_msg "missing: $BIN"
+        return 1
+    fi
+
+    local py
+    py="$(command -v python3 || true)"
+    if [ -z "$py" ]; then
+        log_msg "python3 not found"
+        return 1
+    fi
+
+    rm -f "$SOCK" 2>/dev/null
+
+    log_msg "starting: listen=$LISTEN conf=$CONF"
+    cd "$VAR" || return 1
+    LL_CONF="$CONF" LL_SOCKET="$SOCK" LL_LISTEN="$LISTEN" \
+        LL_GATEWAY_PREFIX="/app/luckylaunch" \
+        nohup "$py" "$BIN" >> "$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+
+    local i=0
+    while [ "$i" -lt 24 ]; do
+        sleep 0.5
+        if ! is_running; then
+            log_msg "process exited during startup, see log above"
+            return 1
+        fi
+        if [ -S "$SOCK" ]; then
+            log_msg "started pid=$(cat "$PIDFILE") socket ready"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+
+    log_msg "started without socket (desktop entry may be unavailable)"
+    return 0
+}
+
+stop_process() {
+    if ! is_running; then
+        rm -f "$PIDFILE" "$SOCK" 2>/dev/null
+        return 0
+    fi
+
+    local pid
+    pid="$(tr -d ' \r\n' < "$PIDFILE")"
+    log_msg "stopping pid=$pid"
+    kill -TERM "$pid" 2>/dev/null
+
+    local i=0
+    while is_running && [ "$i" -lt 10 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+
+    if is_running; then
+        log_msg "force kill pid=$pid"
+        kill -KILL "$pid" 2>/dev/null
+        sleep 1
+    fi
+
+    rm -f "$PIDFILE" "$SOCK" 2>/dev/null
+    log_msg "stopped"
+    return 0
+}
+
+case "${1:-}" in
+    start)
+        start_process
+        ;;
+    stop)
+        stop_process
+        ;;
+    restart)
+        stop_process
+        start_process
+        ;;
+    status)
+        if is_running; then
+            exit 0
+        fi
+        exit 3
+        ;;
+    *)
+        echo "usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac

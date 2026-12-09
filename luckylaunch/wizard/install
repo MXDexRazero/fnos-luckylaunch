@@ -1,0 +1,34 @@
+[
+  {
+    "stepTitle": "Lucky 快捷入口",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_lucky_host",
+        "label": "Docker Lucky 地址",
+        "initValue": "",
+        "tips": "填写 Lucky 容器的局域网 IP，例如 192.168.50.179；也可写成 IP:端口。留空保存表示沿用上次的值（本页不会回显已保存内容），填 - 表示清空。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_lucky_port",
+        "label": "端口",
+        "initValue": "16601",
+        "rules": [
+          {
+            "pattern": "^[0-9]{1,5}$",
+            "message": "请输入 1-5 位数字端口"
+          }
+        ],
+        "tips": "Lucky 管理后台端口，默认 16601。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_lucky_entry",
+        "label": "安全入口",
+        "initValue": "",
+        "tips": "Lucky 后台设置的安全入口路径，例如 myadmin 或 /myadmin；留空保存表示沿用上次，填 - 表示清空。"
+      }
+    ]
+  }
+]

@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Lucky 快捷入口
+
+一个极小的跳转服务：读取应用设置里的 Lucky 地址/端口/安全入口，
+在飞牛应用窗口中内嵌 Lucky 页面，或提示在新标签页中打开。
+
+只依赖 Python 3 标准库。同时监听：
+  - Unix socket（飞牛统一网关 app.sock，桌面图标走这里）
+  - 127.0.0.1:18110（本机健康检查 / 调试）
+"""
+
+import html
+import json
+import os
+import re
+import signal
+import socketserver
+import sys
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+APP_NAME = "luckylaunch"
+GATEWAY_PREFIX = (os.environ.get("LL_GATEWAY_PREFIX") or "/app/" + APP_NAME).rstrip("/")
+DEFAULT_PORT = "16601"
+
+DEFAULT_CONF = {
+    "host": "",
+    "port": DEFAULT_PORT,
+    "entry": "",
+    "mode": "window",
+}
+
+
+# ---------------------------------------------------------------- 配置
+
+def load_conf(path):
+    conf = dict(DEFAULT_CONF)
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as fp:
+                for raw in fp:
+                    line = raw.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, val = line.split("=", 1)
+                    key = key.strip().lower()
+                    if key in conf:
+                        conf[key] = val.strip().strip('"').strip("'")
+        except OSError:
+            pass
+
+    if not re.fullmatch(r"\d{1,5}", conf.get("port", "")):
+        conf["port"] = DEFAULT_PORT
+    mode = (conf.get("mode") or "").strip().lower()
+    conf["mode"] = "tab" if mode in ("tab", "newtab", "new-tab", "false", "0", "off") else "window"
+    return conf
+
+
+def build_url(conf):
+    """把 host / port / entry 拼成完整 URL；host 为空返回 None。"""
+    raw = (conf.get("host") or "").strip()
+    if not raw:
+        return None
+
+    if "://" not in raw:
+        raw = "http://" + raw
+
+    parts = urllib.parse.urlsplit(raw)
+    scheme = parts.scheme if parts.scheme in ("http", "https") else "http"
+    netloc = parts.netloc or parts.path
+    if not netloc:
+        return None
+
+    # 没写端口时补上配置里的端口（兼容 IPv6 字面量 [::1]）
+    tail = netloc.rsplit("]", 1)[-1]
+    if ":" not in tail:
+        netloc = "%s:%s" % (netloc, conf["port"])
+
+    path = (parts.path or "").strip("/")
+    entry = (conf.get("entry") or "").strip().strip("/")
+    if entry:
+        path = "%s/%s" % (path, entry) if path else entry
+
+    url = "%s://%s" % (scheme, netloc)
+    if path:
+        url += "/" + urllib.parse.quote(path, safe="/%:@!$&'()*+,;=~-._")
+    return url
+
+
+# ---------------------------------------------------------------- 页面
+
+BASE_CSS = """
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+     background:#fff;color:#111;-webkit-font-smoothing:antialiased}
+.center{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;
+        text-align:center;padding:32px;gap:18px}
+.center h1{font-size:clamp(26px,4vw,42px);line-height:1.35;font-weight:700;margin:0;letter-spacing:.5px}
+.center p{font-size:clamp(13px,1.3vw,15px);line-height:1.8;color:#6b7280;margin:0;max-width:38em}
+.badge{width:64px;height:64px;border-radius:18px;display:flex;align-items:center;justify-content:center;
+       color:#fff;font-size:30px;font-weight:700;letter-spacing:1px;
+       background:linear-gradient(135deg,#3b82f6,#1d4ed8);box-shadow:0 10px 24px rgba(37,99,235,.28)}
+.btn{display:inline-block;padding:13px 28px;border-radius:12px;background:#1d4ed8;color:#fff;
+     text-decoration:none;font-size:16px;font-weight:600;transition:background .15s}
+.btn:hover{background:#1e40af}
+.url{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:#9ca3af;word-break:break-all}
+.center h1.small{font-size:17px;font-weight:500;color:#6b7280}
+.badge.warn{background:linear-gradient(135deg,#f97316,#ea580c);box-shadow:0 10px 24px rgba(234,88,12,.25)}
+.addr{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:14px;line-height:1.5;color:#374151;
+      background:rgba(17,24,39,.06);padding:8px 14px;border-radius:9px;word-break:break-all;max-width:90vw}
+iframe{position:fixed;inset:0;width:100%;height:100%;border:0;display:block;background:#fff}
+.fabwrap{position:fixed;right:16px;bottom:16px;z-index:2147483647;display:flex;align-items:center;gap:6px}
+.fab{display:inline-flex;align-items:center;gap:7px;padding:10px 18px;border-radius:999px;
+     background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;font-size:14px;font-weight:600;
+     line-height:1.4;text-decoration:none;box-shadow:0 8px 22px rgba(29,78,216,.35);transition:filter .15s}
+.fab:hover{filter:brightness(1.07)}
+.fab-ico{font-size:15px;line-height:1}
+.fab-x{width:32px;height:32px;padding:0;border:0;border-radius:50%;background:rgba(17,24,39,.78);color:#fff;
+     font-size:13px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;
+     box-shadow:0 4px 12px rgba(0,0,0,.18);transition:opacity .15s,background .15s,transform .15s}
+.fab-x:hover{background:rgba(17,24,39,.94)}
+.fabwrap.mini .fab{display:none}
+.fabwrap.mini .fab-x{width:30px;height:30px;opacity:.55;background:rgba(17,24,39,.6);transform:rotate(45deg)}
+.fabwrap.mini .fab-x:hover{opacity:1;transform:rotate(45deg) scale(1.06)}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.btn.ghost{background:transparent;color:#1d4ed8;border:1px solid rgba(29,78,216,.35)}
+.btn.ghost:hover{background:rgba(29,78,216,.08)}
+@media (prefers-color-scheme:dark){
+  body{background:#0f1115;color:#e8eaed}
+  .center p{color:#9aa0a6}
+  .url{color:#6b7280}
+  iframe{background:#0f1115}
+  .addr{color:#d1d5db;background:rgba(255,255,255,.08)}
+  .center h1.small{color:#9aa0a6}
+  .btn.ghost{color:#93b4ff;border-color:rgba(147,180,255,.35)}
+  .btn.ghost:hover{background:rgba(147,180,255,.12)}
+}
+"""
+
+
+def page_shell(title, body, extra_head=""):
+    return (
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n"
+        "<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+        "<meta name=\"color-scheme\" content=\"light dark\">\n"
+        "<title>%s</title>\n<style>%s</style>%s\n</head>\n<body>\n%s\n</body>\n</html>\n"
+        % (html.escape(title), BASE_CSS, extra_head, body)
+    )
+
+
+def render_unset():
+    body = """<div class="center">
+  <div class="badge">L</div>
+  <h1>请先设置 Docker Lucky 地址</h1>
+  <p>打开「应用中心 → Lucky 快捷入口 → 设置」，填写 Lucky 容器的 IP 地址。<br>
+     端口默认 16601；如果 Lucky 开启了安全入口，请一并填写。</p>
+</div>"""
+    return page_shell("Lucky 快捷入口", body)
+
+
+def render_go(url):
+    body = """<div class="center" id="loading">
+  <div class="badge">L</div>
+  <h1 class="small">正在连接 Lucky…</h1>
+</div>
+<iframe id="frame" style="display:none" allow="clipboard-read; clipboard-write; fullscreen" allowfullscreen></iframe>
+<div class="fabwrap" id="fabwrap" style="display:none">
+  <a class="fab" id="fab" href="%s" target="_blank" rel="noopener noreferrer">
+    <span class="fab-ico">↗</span>在新标签页打开
+  </a>
+  <button class="fab-x" id="fabtoggle" type="button" title="收起">✕</button>
+</div>
+<div class="center" id="err" style="display:none">
+  <div class="badge warn">!</div>
+  <h1>连不上这个地址</h1>
+  <div class="addr">%s</div>
+  <p>请检查：Lucky 容器是否在运行、IP 与端口是否正确、安全入口是否填写无误。</p>
+  <div class="row">
+    <a class="btn" href="javascript:void(0)" onclick="location.reload()">重试</a>
+    <a class="btn ghost" href="%s" target="_blank" rel="noopener noreferrer">在新标签页打开</a>
+  </div>
+</div>
+<script>
+(function () {
+  var url = %s;
+  var frame = document.getElementById("frame");
+  var wrap = document.getElementById("fabwrap");
+  var toggle = document.getElementById("fabtoggle");
+  var loading = document.getElementById("loading");
+  var err = document.getElementById("err");
+
+  function applyMini(mini) {
+    wrap.classList.toggle("mini", mini);
+    toggle.title = mini ? "展开按钮" : "收起按钮";
+  }
+
+  toggle.addEventListener("click", function (e) {
+    e.preventDefault();
+    var mini = !wrap.classList.contains("mini");
+    applyMini(mini);
+    try { sessionStorage.setItem("ll_fab_mini", mini ? "1" : "0"); } catch (e2) {}
+  });
+
+  try {
+    if (sessionStorage.getItem("ll_fab_mini") === "1") applyMini(true);
+  } catch (e3) {}
+
+  function go() {
+    frame.src = url;
+    frame.style.display = "block";
+    wrap.style.display = "flex";
+    loading.style.display = "none";
+  }
+
+  function fail() {
+    loading.style.display = "none";
+    frame.style.display = "none";
+    wrap.style.display = "none";
+    err.style.display = "flex";
+  }
+
+  // https 页面嵌 http 一定是混合内容，探测没意义，直接走原流程
+  if (location.protocol === "https:" && url.indexOf("http://") === 0) {
+    go();
+    return;
+  }
+
+  var settled = false;
+  var timer = setTimeout(function () {
+    if (settled) return;
+    settled = true;
+    go();
+  }, 1500);
+
+  fetch(url, { mode: "no-cors", cache: "no-store" }).then(function () {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    go();
+  }).catch(function () {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    fail();
+  });
+})();
+</script>""" % (
+        html.escape(url, quote=True),
+        html.escape(url),
+        html.escape(url, quote=True),
+        json.dumps(url),
+    )
+    return page_shell("Lucky", body)
+
+
+def render_page(conf):
+    url = build_url(conf)
+    if not url:
+        return render_unset()
+    return render_go(url)
+
+
+# ---------------------------------------------------------------- HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "LuckyLaunch/1.0"
+    sys_version = ""
+
+    def _norm_path(self):
+        path = urllib.parse.urlsplit(self.path).path or "/"
+        if GATEWAY_PREFIX and path.startswith(GATEWAY_PREFIX):
+            path = path[len(GATEWAY_PREFIX):] or "/"
+        return path
+
+    def _send(self, code, data, ctype, with_body=True):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if with_body:
+            self.wfile.write(data)
+
+    def _serve(self, with_body=True):
+        path = self._norm_path()
+
+        if path == "/healthz":
+            self._send(200, b"ok", "text/plain; charset=utf-8", with_body)
+            return
+
+        if path not in ("/", "/index.html", "/favicon.ico"):
+            self._send(404, b"not found", "text/plain; charset=utf-8", with_body)
+            return
+
+        if path == "/favicon.ico":
+            self._send(204, b"", "image/x-icon", with_body)
+            return
+
+        conf = load_conf(os.environ.get("LL_CONF", ""))
+        data = render_page(conf).encode("utf-8")
+        self._send(200, data, "text/html; charset=utf-8", with_body)
+
+    def do_GET(self):
+        self._serve(True)
+
+    def do_HEAD(self):
+        self._serve(False)
+
+    def log_message(self, fmt, *args):
+        if os.environ.get("LL_DEBUG") == "1":
+            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+            sys.stderr.flush()
+
+
+if hasattr(socketserver, "ThreadingUnixStreamServer"):
+    class UnixHTTPServer(socketserver.ThreadingUnixStreamServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+        def get_request(self):
+            request, _ = super().get_request()
+            return request, ("unix", 0)
+
+        def server_bind(self):
+            try:
+                if os.path.exists(self.server_address):
+                    os.unlink(self.server_address)
+            except OSError:
+                pass
+            socketserver.UnixStreamServer.server_bind(self)
+            try:
+                os.chmod(self.server_address, 0o660)
+            except OSError:
+                pass
+else:  # 非 POSIX（例如本机调试）没有 Unix socket
+    UnixHTTPServer = None
+
+
+def serve():
+    conf_path = os.environ.get("LL_CONF", "")
+    sock_path = (os.environ.get("LL_SOCKET") or "").strip()
+    listen = (os.environ.get("LL_LISTEN") or "127.0.0.1:18110").strip()
+
+    servers = []
+
+    if sock_path:
+        servers.append(UnixHTTPServer(sock_path, Handler))
+
+    host, _, port = listen.rpartition(":")
+    if not host:
+        host, port = "127.0.0.1", listen
+    try:
+        servers.append(ThreadingHTTPServer((host, int(port)), Handler))
+    except OSError as exc:
+        sys.stderr.write("listen %s failed: %s\n" % (listen, exc))
+
+    if not servers:
+        sys.stderr.write("no listener available\n")
+        return 1
+
+    def _bye(*_args):
+        for srv in servers:
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+        if sock_path:
+            try:
+                os.unlink(sock_path)
+            except OSError:
+                pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _bye)
+    signal.signal(signal.SIGINT, _bye)
+
+    for srv in servers[1:]:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    sys.stderr.write("luckylaunch listening: %s%s\n" % (
+        listen, (", unix:" + sock_path) if sock_path else ""))
+    sys.stderr.flush()
+    servers[0].serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(serve())
